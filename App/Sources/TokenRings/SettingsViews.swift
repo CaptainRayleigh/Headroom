@@ -28,8 +28,8 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            DisplayTab().tabItem { Label("Sidebar", systemImage: "sidebar.right") }
-            ModelsTab().tabItem { Label("Models", systemImage: "circle.dashed") }
+            DisplayTab().tabItem { Label("Display", systemImage: "circle.circle") }
+            ModelsTab().tabItem { Label("Services", systemImage: "circle.dashed") }
             AccountTab().tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
         .padding(16)
@@ -46,10 +46,7 @@ struct DisplayTab: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Show the ring strip on the right edge of the screen", isOn: Binding(
-                    get: { store.settings.edge_strip },
-                    set: { v in store.update { $0.edge_strip = v } }))
-                Picker("Show on the rings", selection: Binding(
+                Picker("Show under the rings", selection: Binding(
                     get: { store.settings.ring_display },
                     set: { v in store.update { $0.ring_display = v } })) {
                     ForEach(RingDisplay.allCases) { Text($0.label).tag($0) }
@@ -94,34 +91,41 @@ struct ModelsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Table(rows) {
-                TableColumn("Model") { r in
-                    HStack(spacing: 6) {
-                        Circle().fill(Color(hex: r.model.color)).frame(width: 8, height: 8)
+                TableColumn("Service") { r in
+                    HStack(spacing: 7) {
+                        ServiceLogo(service: Service(provider: r.model.provider), size: 14)
+                            .padding(3)
+                            .background(Circle().fill(Color(hex: "#0B1110")))
                         Text(r.model.display_name)
                     }
                 }
-                TableColumn("Used") { r in Text(store.formats.percent(r.ring?.ratio ?? 0)).monospacedDigit() }
-                    .width(50)
-                TableColumn("Spent") { r in Text(store.formats.money(r.ring?.spent_usd.value ?? 0)).monospacedDigit() }
-                    .width(80)
-                TableColumn("Left") { r in Text(store.formats.money(r.ring?.left_usd.value ?? r.model.budget_usd.value)).monospacedDigit() }
-                    .width(80)
-                TableColumn("Budget") { r in
-                    Text("\(store.formats.money(r.model.budget_usd.value)) / \(r.model.budget_period)").monospacedDigit()
+                TableColumn("Used") { r in
+                    Text("\(store.formats.tokens(r.ring?.total_tokens ?? 0)) · \(store.formats.percent(r.ring?.ratio ?? 0))")
+                        .monospacedDigit()
                 }
+                .width(90)
+                TableColumn("Left") { r in
+                    Text(store.formats.tokens(r.ring?.tokens_left ?? r.model.token_budget)).monospacedDigit()
+                }
+                .width(60)
+                TableColumn("Token budget") { r in
+                    Text("\(store.formats.tokens(r.model.token_budget)) / \(r.model.budget_period)").monospacedDigit()
+                }
+                TableColumn("Spent") { r in Text(store.formats.money(r.ring?.spent_usd.value ?? 0)).monospacedDigit() }
+                    .width(70)
                 TableColumn("") { r in
                     Button("Edit") { editing = r.model }.controlSize(.small)
                 }
                 .width(44)
             }
             HStack {
-                let spent = store.rings.reduce(0) { $0 + $1.spent_usd.value }
-                let budget = store.rings.reduce(0) { $0 + $1.budget_usd.value }
-                Text("Total: \(store.formats.money(spent)) of \(store.formats.money(budget))")
+                let used = store.rings.reduce(Int64(0)) { $0 + $1.total_tokens }
+                let budget = store.rings.reduce(Int64(0)) { $0 + $1.token_budget }
+                Text("Total: \(store.formats.tokens(used)) of \(store.formats.tokens(budget)) tokens")
                     .font(.callout.weight(.medium))
                     .monospacedDigit()
                 Spacer()
-                Button("Add model…") { adding = true }
+                Button("Add service…") { adding = true }
             }
         }
         .sheet(item: $editing) { m in
@@ -129,10 +133,11 @@ struct ModelsTab: View {
         }
         .sheet(isPresented: $adding) {
             ModelEditor(model: TrackedModel(
-                id: UUID(), display_name: "", provider: "anthropic", model_prefix: "claude-",
-                budget_usd: Num(10), budget_period: "month", input_usd_per_mtok: Num(0),
-                output_usd_per_mtok: Num(0), color: "#4FD1A5",
-                sort_order: (store.models.map(\.sort_order).max() ?? -1) + 1, pinned: false),
+                id: UUID(), display_name: "", provider: "perplexity", model_prefix: "",
+                budget_usd: Num(20), budget_period: "month", input_usd_per_mtok: Num(0),
+                output_usd_per_mtok: Num(0), color: Service.perplexity.brandColor,
+                sort_order: (store.models.map(\.sort_order).max() ?? -1) + 1, pinned: false,
+                token_budget: 1_000_000),
                 isNew: true)
         }
     }
@@ -155,36 +160,79 @@ struct ModelEditor: View {
     let isNew: Bool
     @Local private var color = Color.white
     @Local private var confirmDelete = false
+    @Local private var logTokens: Int64 = 0
+    @Local private var logCost: Double = 0
+    @Local private var logged: String?
+
+    private var service: Service { Service(provider: model.provider) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(isNew ? "Add a model" : "Edit \(model.display_name)").font(.headline)
+            Text(isNew ? "Add a service" : "Edit \(model.display_name)").font(.headline)
             Form {
-                TextField("Name", text: $model.display_name)
-                Picker("Provider", selection: $model.provider) {
-                    Text("Anthropic").tag("anthropic")
-                    Text("OpenAI").tag("openai")
-                }
-                TextField("Model ID starts with", text: $model.model_prefix)
-                    .help("Every model ID that starts with this counts toward the ring, e.g. claude-sonnet-5")
-                HStack {
-                    TextField("Budget (USD)", value: $model.budget_usd.value, format: .number)
-                    Picker("per", selection: $model.budget_period) {
-                        Text("day").tag("day")
-                        Text("week").tag("week")
-                        Text("month").tag("month")
+                Section {
+                    Picker("Service", selection: $model.provider) {
+                        ForEach(Service.allCases) { s in
+                            Text(s.name).tag(s.rawValue)
+                        }
                     }
-                    .labelsHidden()
-                    .frame(width: 90)
+                    .onChange(of: model.provider) { _, p in
+                        let s = Service(provider: p)
+                        if model.display_name.isEmpty || Service.allCases.map(\.name).contains(model.display_name) {
+                            model.display_name = s.name
+                        }
+                        color = Color(hex: s.brandColor)
+                    }
+                    TextField("Name", text: $model.display_name)
+                    HStack {
+                        TextField("Token budget", value: $model.token_budget, format: .number)
+                        Picker("per", selection: $model.budget_period) {
+                            Text("day").tag("day")
+                            Text("week").tag("week")
+                            Text("month").tag("month")
+                        }
+                        .labelsHidden()
+                        .frame(width: 90)
+                    }
+                    TextField("Spending budget (USD)", value: $model.budget_usd.value, format: .number)
+                    TextField("Only models starting with (optional)", text: $model.model_prefix)
+                        .help("Leave empty to count every model. Or narrow it, e.g. gpt-5 or claude-sonnet")
+                    ColorPicker("Ring color", selection: $color, supportsOpacity: false)
                 }
-                if model.provider == "openai" {
-                    TextField("Input $ per million tokens", value: $model.input_usd_per_mtok.value, format: .number)
-                    TextField("Output $ per million tokens", value: $model.output_usd_per_mtok.value, format: .number)
-                    Text("OpenAI's usage API gives tokens only, so cost is estimated from these rates.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if service == .openai {
+                    Section {
+                        TextField("Input $ per million tokens", value: $model.input_usd_per_mtok.value, format: .number)
+                        TextField("Output $ per million tokens", value: $model.output_usd_per_mtok.value, format: .number)
+                    } footer: {
+                        Text("OpenAI's usage API gives tokens only, so spend is estimated from these rates.")
+                    }
                 }
-                ColorPicker("Ring color", selection: $color, supportsOpacity: false)
+                if !isNew {
+                    Section {
+                        HStack {
+                            TextField("Tokens", value: $logTokens, format: .number)
+                            TextField("Cost (USD)", value: $logCost, format: .number)
+                                .frame(width: 110)
+                            Button("Add") {
+                                let t = logTokens, c = logCost
+                                Task {
+                                    await store.logUsage(model.provider, tokens: t, costUSD: c)
+                                    logged = "Added \(store.formats.tokens(t)) tokens to today."
+                                    logTokens = 0
+                                    logCost = 0
+                                }
+                            }
+                            .disabled(logTokens == 0 && logCost == 0)
+                        }
+                        if let logged { Text(logged).font(.caption).foregroundStyle(.secondary) }
+                    } header: {
+                        Text("Log usage by hand")
+                    } footer: {
+                        Text(service.hasUsageAPI
+                             ? "Usage syncs from \(service.company) once its admin key is set in Supabase. Until then, add it here. A negative number corrects a mistake."
+                             : "Perplexity doesn't offer a usage API to sync from, so add usage here, from your Perplexity API dashboard. A negative number corrects a mistake.")
+                    }
+                }
             }
             .formStyle(.grouped)
             HStack {
@@ -196,23 +244,27 @@ struct ModelEditor: View {
                     .keyboardShortcut(.cancelAction)
                 Button(isNew ? "Add" : "Save changes") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.display_name.isEmpty || model.model_prefix.isEmpty || model.budget_usd.value <= 0)
+                    .disabled(model.display_name.isEmpty || model.token_budget <= 0 || model.budget_usd.value <= 0)
             }
         }
         .padding(18)
-        .frame(width: 440)
-        .onAppear { color = Color(hex: model.color) }
+        .frame(width: 480)
+        .onAppear {
+            color = Color(hex: model.color)
+            if isNew && model.display_name.isEmpty { model.display_name = service.name }
+        }
         .confirmationDialog("Remove \(model.display_name)?", isPresented: $confirmDelete) {
             Button("Remove", role: .destructive) {
                 Task { await store.delete(model.id); dismiss() }
             }
         } message: {
-            Text("Its ring goes away. Synced usage stays in the database.")
+            Text("Its ring goes away. Usage already recorded stays in the database.")
         }
     }
 
     private func save() {
         model.color = color.hexString
+        model.model_prefix = model.model_prefix.trimmingCharacters(in: .whitespaces)
         let m = model
         Task {
             if isNew {
@@ -220,7 +272,7 @@ struct ModelEditor: View {
                     display_name: m.display_name, provider: m.provider, model_prefix: m.model_prefix,
                     budget_usd: m.budget_usd.value, budget_period: m.budget_period,
                     input_usd_per_mtok: m.input_usd_per_mtok.value, output_usd_per_mtok: m.output_usd_per_mtok.value,
-                    color: m.color, sort_order: m.sort_order))
+                    color: m.color, sort_order: m.sort_order, token_budget: m.token_budget))
             } else {
                 await store.save(m)
             }
@@ -268,7 +320,7 @@ struct AccountTab: View {
                     if let n = store.notice {
                         Text(n).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Usage syncs every 30 minutes. Add ANTHROPIC_ADMIN_KEY and OPENAI_ADMIN_KEY as Edge Function secrets in Supabase to turn each provider on. Anthropic's usage data can lag by up to a few hours.")
+                    Text("ChatGPT (OpenAI API) and Claude (Anthropic API) sync every 30 minutes once OPENAI_ADMIN_KEY and ANTHROPIC_ADMIN_KEY are set as Edge Function secrets in Supabase. Perplexity has no usage API: log its usage in Services → Edit.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     ForEach(store.syncRuns) { run in

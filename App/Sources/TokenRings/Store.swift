@@ -22,8 +22,15 @@ final class Store: ObservableObject {
     @Published var error: String?
     @Published var notice: String?
 
-    /// Rings whose card is open on the edge strip because the pointer is on them.
+    /// Whether the menu bar island is open.
+    @Published var islandOpen = false
+    /// The ring under the pointer in the island.
     @Published var hovered: UUID?
+
+    /// Claude Code usage read from this Mac's logs, per local day.
+    @Published var localUsage: [LocalDayUsage] = []
+    private let logs = ClaudeCodeLogs()
+    private var uploaded: [LocalDayUsage] = []
 
     let api = SupabaseAPI()
     private var poller: Task<Void, Never>?
@@ -40,6 +47,7 @@ final class Store: ObservableObject {
             models = Demo.models
             lastLoaded = Date()
             phase = .ready
+            startPolling()
             return
         }
         Task {
@@ -100,11 +108,58 @@ final class Store: ObservableObject {
     private func startPolling() {
         poller?.cancel()
         poller = Task { [weak self] in
+            await self?.refreshLocal()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Config.pollInterval))
+                await self?.refreshLocal()
                 await self?.reload()
             }
         }
+    }
+
+    /// Re-reads Claude Code's logs and, when the totals changed, stores them.
+    func refreshLocal() async {
+        guard await logs.isAvailable else { return }
+        let since = Calendar.current.date(byAdding: .day, value: -40, to: Date()) ?? Date()
+        let days = await logs.scan(since: since)
+        localUsage = days
+        if Demo.isOn {
+            withAnimation(.snappy) { rings = rings.map(applyLocal) }
+            lastLoaded = Date()
+            return
+        }
+        guard phase == .ready else { return }
+        let changed = days.filter { !uploaded.contains($0) }
+        guard !changed.isEmpty else { return }
+        do {
+            try await api.setClaudeCodeUsage(changed)
+            uploaded = days
+            await reload()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Demo mode: puts this Mac's real Claude Code totals on the Claude ring.
+    private func applyLocal(_ ring: Ring) -> Ring {
+        guard ring.provider == "anthropic" else { return ring }
+        let cutoff = ring.period_start
+        let inPeriod = localUsage.filter { $0.day >= cutoff }
+        guard !inPeriod.isEmpty else { return ring }
+        var r = ring
+        r.input_tokens = inPeriod.reduce(0) { $0 + $1.input + $1.cache_write }
+        r.output_tokens = inPeriod.reduce(0) { $0 + $1.output }
+        r.cache_read_tokens = inPeriod.reduce(0) { $0 + $1.cache_read }
+        r.requests = inPeriod.reduce(0) { $0 + $1.requests }
+        r.total_tokens = r.input_tokens + r.output_tokens
+        r.tokens_left = max(r.token_budget - r.total_tokens, 0)
+        r.token_ratio = Num(Double(r.total_tokens) / Double(r.token_budget))
+        r.last_activity = inPeriod.first?.day
+        r.has_local_data = true
+        r.has_api_data = false
+        r.spent_usd = Num(0)
+        r.left_usd = r.budget_usd
+        return r
     }
 
     func reload() async {
@@ -158,25 +213,27 @@ final class Store: ObservableObject {
         }
     }
 
-    func togglePin(_ ring: Ring) {
+    /// Logs usage by hand, for services without a usage API (or no key yet).
+    func logUsage(_ provider: String, tokens: Int64, costUSD: Double) async {
         if Demo.isOn {
             rings = rings.map { r in
-                guard r.id == ring.id else { return r }
-                return Ring(id: r.id, display_name: r.display_name, provider: r.provider, color: r.color,
-                            pinned: !r.pinned, sort_order: r.sort_order, budget_period: r.budget_period,
-                            period_start: r.period_start, budget_usd: r.budget_usd, spent_usd: r.spent_usd,
-                            left_usd: r.left_usd, used_ratio: r.used_ratio, input_tokens: r.input_tokens,
-                            output_tokens: r.output_tokens, total_tokens: r.total_tokens,
-                            requests: r.requests, cost_is_estimate: r.cost_is_estimate)
+                guard r.provider == provider else { return r }
+                var r = r
+                r.input_tokens = max(r.input_tokens + tokens, 0)
+                r.total_tokens = r.input_tokens + r.output_tokens
+                r.tokens_left = max(r.token_budget - r.total_tokens, 0)
+                r.token_ratio = Num(Double(r.total_tokens) / Double(r.token_budget))
+                r.spent_usd = Num(max(r.spent_usd.value + costUSD, 0))
+                r.left_usd = Num(max(r.budget_usd.value - r.spent_usd.value, 0))
+                r.has_manual_data = true
+                return r
             }
             return
         }
-        Task {
-            do {
-                try await api.setPinned(ring.id, !ring.pinned)
-                await reload()
-            } catch { self.error = error.localizedDescription }
-        }
+        do {
+            try await api.logManualUsage(provider: provider, tokens: tokens, costUSD: costUSD)
+            await reload()
+        } catch { self.error = error.localizedDescription }
     }
 
     func save(_ model: TrackedModel) async {

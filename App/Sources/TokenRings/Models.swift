@@ -17,34 +17,106 @@ struct Num: Codable, Hashable {
     }
 }
 
-/// One row of public.ring_summary().
+/// One row of public.ring_summary(): one service's usage this period.
 struct Ring: Codable, Identifiable, Hashable {
-    let id: UUID
-    let display_name: String
-    let provider: String
-    let color: String
-    let pinned: Bool
-    let sort_order: Int
-    let budget_period: String
-    let period_start: String
-    let budget_usd: Num
-    let spent_usd: Num
-    let left_usd: Num
-    let used_ratio: Num
-    let input_tokens: Int64
-    let output_tokens: Int64
-    let total_tokens: Int64
-    let requests: Int64
-    let cost_is_estimate: Bool
+    var id: UUID
+    var display_name: String
+    var provider: String
+    var color: String
+    var pinned: Bool
+    var sort_order: Int
+    var budget_period: String
+    var period_start: String
+    var budget_usd: Num
+    var spent_usd: Num
+    var left_usd: Num
+    var used_ratio: Num
+    var input_tokens: Int64
+    var output_tokens: Int64
+    var total_tokens: Int64
+    var requests: Int64
+    var cost_is_estimate: Bool
+    var token_budget: Int64
+    var tokens_left: Int64
+    var token_ratio: Num
+    var last_activity: String?
+    var has_api_data: Bool
+    var has_manual_data: Bool
+    var has_local_data: Bool
+    var cache_read_tokens: Int64
 
-    var ratio: Double { max(0, used_ratio.value) }
+    /// Share of the token budget used. Rings fill by tokens.
+    var ratio: Double { max(0, token_ratio.value) }
     var tint: Color { Color(hex: color) }
-    var monogram: String {
-        let words = display_name.split(separator: " ").filter { $0.first?.isLetter == true }
-        // "Claude Sonnet 5" → "S": the word that tells rings apart.
-        let pick = words.count > 1 ? words[1] : (words.first ?? "?")
-        return String(pick.prefix(1)).uppercased()
+    var service: Service { Service(provider: provider) }
+
+    /// Where this period's numbers came from.
+    var sourceLabel: String {
+        var parts: [String] = []
+        if has_local_data { parts.append("Claude Code logs") }
+        if has_api_data { parts.append("Provider API") }
+        if has_manual_data { parts.append("Logged manually") }
+        return parts.isEmpty ? "No usage yet" : parts.joined(separator: " + ")
     }
+
+    /// The day the budget starts over.
+    var resetDate: Date? {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(identifier: "UTC")
+        guard let start = f.date(from: period_start) else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        switch budget_period {
+        case "day": return cal.date(byAdding: .day, value: 1, to: start)
+        case "week": return cal.date(byAdding: .day, value: 7, to: start)
+        default: return cal.date(byAdding: .month, value: 1, to: start)
+        }
+    }
+
+    var lastActivityDate: Date? {
+        guard let s = last_activity else { return nil }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(identifier: "UTC")
+        return f.date(from: s)
+    }
+}
+
+/// The services TokenRings knows about, keyed by the provider column.
+enum Service: String, CaseIterable, Identifiable {
+    case openai, anthropic, perplexity
+    var id: String { rawValue }
+
+    init(provider: String) { self = Service(rawValue: provider) ?? .anthropic }
+
+    /// The product name people know.
+    var name: String {
+        switch self {
+        case .openai: "ChatGPT"
+        case .anthropic: "Claude"
+        case .perplexity: "Perplexity"
+        }
+    }
+
+    var company: String {
+        switch self {
+        case .openai: "OpenAI"
+        case .anthropic: "Anthropic"
+        case .perplexity: "Perplexity"
+        }
+    }
+
+    var brandColor: String {
+        switch self {
+        case .openai: "#10A37F"
+        case .anthropic: "#D97757"
+        case .perplexity: "#20B8CD"
+        }
+    }
+
+    /// Whether the sync function can pull usage for it with an admin key.
+    var hasUsageAPI: Bool { self != .perplexity }
 }
 
 /// A row of public.tracked_models.
@@ -60,6 +132,7 @@ struct TrackedModel: Codable, Identifiable, Hashable {
     var color: String
     var sort_order: Int
     var pinned: Bool
+    var token_budget: Int64
 }
 
 /// A new row for public.tracked_models (id and timestamps come from the database).
@@ -73,6 +146,7 @@ struct NewTrackedModel: Encodable {
     var output_usd_per_mtok: Double
     var color: String
     var sort_order: Int
+    var token_budget: Int64
 }
 
 enum RingDisplay: String, Codable, CaseIterable, Identifiable {

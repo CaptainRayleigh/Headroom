@@ -145,10 +145,18 @@ actor SupabaseAPI {
                            method: "PATCH", body: body)
     }
 
-    func setPinned(_ id: UUID, _ pinned: Bool) async throws {
-        let body = try JSONSerialization.data(withJSONObject: ["pinned": pinned])
-        _ = try await send("rest/v1/tracked_models", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")],
-                           method: "PATCH", body: body)
+    /// Adds tokens (negative to correct) to today's manual row for a provider.
+    func logManualUsage(provider: String, tokens: Int64, costUSD: Double) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "p_provider": provider, "p_tokens": tokens, "p_cost_usd": costUSD,
+        ])
+        _ = try await send("rest/v1/rpc/log_manual_usage", method: "POST", body: body)
+    }
+
+    /// Stores Claude Code's daily totals (absolute values per day).
+    func setClaudeCodeUsage(_ days: [LocalDayUsage]) async throws {
+        let body = try JSONEncoder().encode(["p_days": days])
+        _ = try await send("rest/v1/rpc/set_claude_code_usage", method: "POST", body: body)
     }
 
     func addModel(_ m: NewTrackedModel) async throws {

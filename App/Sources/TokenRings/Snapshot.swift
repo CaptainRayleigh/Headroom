@@ -14,28 +14,27 @@ enum Snapshot {
     static func run(store: Store, to dir: URL) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? await Task.sleep(for: .milliseconds(300))
-
-        let stripHeight = StripView.height(rows: store.rings.count)
-        let fullWidth = EdgeStripController.stripWidth + EdgeStripController.cardSpace + 8
-
-        store.hovered = nil
-        render(StripView().environmentObject(store), size: NSSize(width: 68, height: stripHeight),
-               background: .darkGray, to: dir.appendingPathComponent("strip-collapsed.png"))
-
-        store.hovered = store.rings.dropFirst().first?.id
-        render(StripView().environmentObject(store), size: NSSize(width: fullWidth, height: stripHeight),
-               background: .darkGray, to: dir.appendingPathComponent("strip-hover.png"))
-        store.hovered = nil
-
-        for mode in RingDisplay.allCases {
-            store.settings.ring_display = mode
-            render(StripView().environmentObject(store), size: NSSize(width: 68, height: stripHeight),
-                   background: .darkGray, to: dir.appendingPathComponent("strip-\(mode.rawValue).png"))
+        await store.refreshLocal()
+        if let c = store.rings.first(where: { $0.provider == "anthropic" }) {
+            print("claude-code period=\(c.period_start) new=\(c.total_tokens) in=\(c.input_tokens) out=\(c.output_tokens) cacheRead=\(c.cache_read_tokens) replies=\(c.requests)")
         }
-        store.settings.ring_display = .percent
 
-        render(MenuContent().environmentObject(store), size: NSSize(width: 320, height: 300),
-               background: .windowBackgroundColor, to: dir.appendingPathComponent("menu.png"))
+        let size = IslandView.size(for: .ready)
+        store.islandOpen = true
+        store.hovered = nil
+        render(IslandView().environmentObject(store), size: size,
+               background: .darkGray, to: dir.appendingPathComponent("island-open.png"))
+        for ring in store.rings {
+            store.hovered = ring.id
+            render(IslandView().environmentObject(store), size: size, background: .darkGray,
+                   to: dir.appendingPathComponent("island-hover-\(ring.provider).png"))
+        }
+        store.hovered = nil
+        let icon = tokenRingsIcon()
+        if let tiff = icon.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("menubar-icon.png"))
+        }
+
         render(DisplayTab().environmentObject(store).padding(16), size: NSSize(width: 640, height: 420),
                background: .windowBackgroundColor, to: dir.appendingPathComponent("settings-sidebar.png"))
         render(ModelsTab().environmentObject(store).padding(16), size: NSSize(width: 640, height: 420),
@@ -43,8 +42,9 @@ enum Snapshot {
 
         let signedOut = Store()
         signedOut.phase = .signedOut
-        render(MenuContent().environmentObject(signedOut), size: NSSize(width: 320, height: 300),
-               background: .windowBackgroundColor, to: dir.appendingPathComponent("menu-signed-out.png"))
+        signedOut.islandOpen = true
+        render(IslandView().environmentObject(signedOut), size: IslandView.size(for: .signedOut),
+               background: .darkGray, to: dir.appendingPathComponent("island-signed-out.png"))
         NSApp.terminate(nil)
     }
 

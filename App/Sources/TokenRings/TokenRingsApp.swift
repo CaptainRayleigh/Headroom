@@ -4,11 +4,11 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store()
-    private var strip: EdgeStripController?
+    private var island: IslandController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        strip = EdgeStripController(store: store)
+        island = IslandController(store: store)
         store.start()
         if let dir = Snapshot.directory {
             Task { await Snapshot.run(store: store, to: dir) }
@@ -20,12 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct TokenRingsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
+    // Everything lives in the menu bar island; this scene only satisfies SwiftUI.
     var body: some Scene {
-        MenuBarExtra {
-            MenuContent().environmentObject(delegate.store)
-        } label: {
-            MenuLabel().environmentObject(delegate.store)
-        }
-        .menuBarExtraStyle(.window)
+        Settings { EmptyView() }
     }
 }

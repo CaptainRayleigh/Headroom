@@ -1,6 +1,7 @@
--- Starter rings. Edit budgets and prefixes in the app's Models tab.
-insert into public.tracked_models (display_name, provider, model_prefix, budget_usd, color, sort_order)
+-- Starter rings: one per service. An empty prefix counts every model of the
+-- provider. Edit budgets in the app's Services tab.
+insert into public.tracked_models (display_name, provider, model_prefix, budget_usd, token_budget, color, sort_order)
 values
-  ('Claude Opus 5',   'anthropic', 'claude-opus-5',   50, '#E8735A', 0),
-  ('Claude Sonnet 5', 'anthropic', 'claude-sonnet-5', 25, '#B88CF5', 1),
-  ('Claude Haiku 5',  'anthropic', 'claude-haiku-5',  10, '#4FD1A5', 2);
+  ('ChatGPT',    'openai',     '', 20, 2000000, '#10A37F', 0),
+  ('Claude',     'anthropic',  '', 20, 10000000, '#D97757', 1),
+  ('Perplexity', 'perplexity', '', 20, 1000000, '#20B8CD', 2);
