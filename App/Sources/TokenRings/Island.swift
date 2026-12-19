@@ -17,6 +17,8 @@ final class IslandController: NSObject {
     private let item: NSStatusItem
     private let panel: IslandPanel
     private var monitors: [Any] = []
+    private var tracker: Timer?
+    private var leftAt: Date?
 
     init(store: Store) {
         self.store = store
@@ -67,6 +69,15 @@ final class IslandController: NSObject {
         Task { await store.refreshLocal() }
         withAnimation(.spring(duration: 0.42, bounce: 0.24)) { store.islandOpen = true }
 
+        // Close shortly after the pointer leaves the island and the icon.
+        leftAt = nil
+        tracker?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackPointer() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        tracker = t
+
         // Close on a click anywhere else, or on Escape.
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
@@ -80,10 +91,31 @@ final class IslandController: NSObject {
         }) { monitors.append(m) }
     }
 
+    /// Closes the island once the pointer has been outside it, and outside
+    /// the menu bar icon, for a moment. The sign-in form stays put, so the
+    /// pointer can wander while you type.
+    private func trackPointer() {
+        guard store.islandOpen, store.phase == .ready else { leftAt = nil; return }
+        let mouse = NSEvent.mouseLocation
+        var keep = panel.frame.insetBy(dx: -8, dy: -8)
+        if let button = item.button, let window = button.window {
+            keep = keep.union(window.convertToScreen(button.convert(button.bounds, to: nil)).insetBy(dx: -4, dy: -4))
+        }
+        if keep.contains(mouse) {
+            leftAt = nil
+        } else if let t = leftAt {
+            if Date().timeIntervalSince(t) > 0.4 { close() }
+        } else {
+            leftAt = Date()
+        }
+    }
+
     func close() {
         guard store.islandOpen else { return }
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
+        tracker?.invalidate()
+        tracker = nil
         item.button?.highlight(false)
         withAnimation(.spring(duration: 0.28, bounce: 0)) {
             store.islandOpen = false
