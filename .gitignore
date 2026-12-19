@@ -1,0 +1,9 @@
+.build/
+App/.build/
+build/
+.DS_Store
+*.xcodeproj/xcuserdata/
+.swiftpm/
+App/.swiftpm/
+.env
+supabase/.temp/
