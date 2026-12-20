@@ -3,7 +3,7 @@ import Security
 
 /// Stores the Supabase refresh token in the login keychain.
 enum Keychain {
-    private static let service = "com.tokenrings.session"
+    private static let service = "com.headroom.session"
     private static let account = "refresh_token"
 
     static func save(_ value: String) {

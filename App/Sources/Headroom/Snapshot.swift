@@ -19,32 +19,32 @@ enum Snapshot {
             print("claude-code period=\(c.period_start) new=\(c.total_tokens) in=\(c.input_tokens) out=\(c.output_tokens) cacheRead=\(c.cache_read_tokens) replies=\(c.requests)")
         }
 
-        let size = IslandView.size(for: .ready)
+        // The design's notch (228 × 33), then this Mac's real one.
+        let frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let canvas = NSSize(width: 480, height: 340)
         store.islandOpen = true
-        store.hovered = nil
-        render(IslandView().environmentObject(store), size: size,
-               background: .darkGray, to: dir.appendingPathComponent("island-open.png"))
-        for ring in store.rings {
-            store.hovered = ring.id
-            render(IslandView().environmentObject(store), size: size, background: .darkGray,
-                   to: dir.appendingPathComponent("island-hover-\(ring.provider).png"))
+        for (label, g) in [("design", NotchGeometry(screenFrame: frame, notchWidth: 228, notchHeight: 33, hasNotch: true)),
+                           ("mac", NotchGeometry.current())] {
+            store.notch = g
+            for s in Service.allCases {
+                store.selected = s
+                render(NotchRoot().environmentObject(store), size: canvas, background: .darkGray,
+                       to: dir.appendingPathComponent("notch-\(label)-\(s.rawValue).png"))
+            }
         }
-        store.hovered = nil
-        let icon = tokenRingsIcon()
-        if let tiff = icon.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
-            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("menubar-icon.png"))
-        }
+        store.selected = .anthropic
 
-        render(DisplayTab().environmentObject(store).padding(16), size: NSSize(width: 640, height: 420),
-               background: .windowBackgroundColor, to: dir.appendingPathComponent("settings-sidebar.png"))
-        render(ModelsTab().environmentObject(store).padding(16), size: NSSize(width: 640, height: 420),
-               background: .windowBackgroundColor, to: dir.appendingPathComponent("settings-models.png"))
+        for section in SettingsSection.allCases {
+            render(SettingsView(section: section).environmentObject(store), size: SettingsView.size,
+                   background: NSColor(Palette.window), to: dir.appendingPathComponent("settings-\(section.rawValue).png"))
+        }
 
         let signedOut = Store()
         signedOut.phase = .signedOut
         signedOut.islandOpen = true
-        render(IslandView().environmentObject(signedOut), size: IslandView.size(for: .signedOut),
-               background: .darkGray, to: dir.appendingPathComponent("island-signed-out.png"))
+        signedOut.notch = NotchGeometry.current()
+        render(NotchRoot().environmentObject(signedOut), size: NSSize(width: 480, height: 340),
+               background: NSColor(white: 0.18, alpha: 1), to: dir.appendingPathComponent("notch-signed-out.png"))
         NSApp.terminate(nil)
     }
 

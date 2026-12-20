@@ -4,7 +4,7 @@
 //
 // Callers:
 //   - pg_cron every 30 minutes, with the x-sync-secret header from Vault
-//   - the TokenRings app's "Refresh now", with the owner's access token
+//   - the Headroom app's "Refresh now", with the owner's access token
 //
 // Secrets (Dashboard → Edge Functions → Secrets):
 //   ANTHROPIC_ADMIN_KEY  sk-ant-admin... (optional; skipped when absent)
@@ -38,7 +38,7 @@ type ProviderResult = {
 
 const DAY_MS = 86_400_000;
 const LOOKBACK_DAYS = 31; // the Anthropic analytics API's maximum span
-const USER_AGENT = "TokenRings/0.1 (self-hosted usage tracker)";
+const USER_AGENT = "Headroom/0.1 (self-hosted usage tracker)";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {

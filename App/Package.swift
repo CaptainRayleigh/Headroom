@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "TokenRings",
+    name: "Headroom",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "TokenRings",
-            path: "Sources/TokenRings"
+            name: "Headroom",
+            path: "Sources/Headroom"
         )
     ],
     swiftLanguageModes: [.v5]

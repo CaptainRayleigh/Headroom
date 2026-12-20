@@ -22,13 +22,19 @@ final class Store: ObservableObject {
     @Published var error: String?
     @Published var notice: String?
 
-    /// Whether the menu bar island is open.
+    /// Whether the notch widget is open.
     @Published var islandOpen = false
-    /// The ring under the pointer in the island.
-    @Published var hovered: UUID?
+    /// The service whose tab is selected in the notch widget.
+    @Published var selected: Service = .anthropic
+    /// The open widget's height, notch included, measured from its content.
+    @Published var widgetHeight: CGFloat = 290
+    /// The notch the widget hangs from.
+    @Published var notch: NotchGeometry?
 
     /// Claude Code usage read from this Mac's logs, per local day.
     @Published var localUsage: [LocalDayUsage] = []
+    /// When the Claude Code logs were last read, if they exist.
+    @Published var lastLocalScan: Date?
     private let logs = ClaudeCodeLogs()
     private var uploaded: [LocalDayUsage] = []
 
@@ -123,6 +129,7 @@ final class Store: ObservableObject {
         let since = Calendar.current.date(byAdding: .day, value: -40, to: Date()) ?? Date()
         let days = await logs.scan(since: since)
         localUsage = days
+        lastLocalScan = Date()
         if Demo.isOn {
             withAnimation(.snappy) { rings = rings.map(applyLocal) }
             lastLoaded = Date()
@@ -237,6 +244,20 @@ final class Store: ObservableObject {
     }
 
     func save(_ model: TrackedModel) async {
+        if Demo.isOn {
+            models = models.map { $0.id == model.id ? model : $0 }
+            rings = rings.map { r in
+                guard r.id == model.id else { return r }
+                var r = r
+                r.display_name = model.display_name
+                r.token_budget = model.token_budget
+                r.budget_period = model.budget_period
+                r.tokens_left = max(model.token_budget - r.total_tokens, 0)
+                r.token_ratio = Num(Double(r.total_tokens) / Double(max(model.token_budget, 1)))
+                return r
+            }
+            return
+        }
         do {
             try await api.saveModel(model)
             await reload()

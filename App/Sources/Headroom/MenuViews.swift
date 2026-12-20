@@ -9,7 +9,7 @@ struct SignInForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Sign in to your TokenRings database")
+            Text("Sign in to your Headroom database")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             TextField("Email", text: $email)

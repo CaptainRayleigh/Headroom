@@ -83,7 +83,7 @@ struct Ring: Codable, Identifiable, Hashable {
     }
 }
 
-/// The services TokenRings knows about, keyed by the provider column.
+/// The services Headroom knows about, keyed by the provider column.
 enum Service: String, CaseIterable, Identifiable {
     case openai, anthropic, perplexity
     var id: String { rawValue }
@@ -117,6 +117,41 @@ enum Service: String, CaseIterable, Identifiable {
 
     /// Whether the sync function can pull usage for it with an admin key.
     var hasUsageAPI: Bool { self != .perplexity }
+
+    /// Tab order in the notch widget (from the Figma design).
+    var tabOrder: Int {
+        switch self {
+        case .anthropic: 0
+        case .openai: 1
+        case .perplexity: 2
+        }
+    }
+
+    /// Notch widget colors from the Figma design: the progress fill and badge
+    /// text, the selected tab and badge surface, and the selected tab's border.
+    var accent: Color {
+        switch self {
+        case .anthropic: Color(hex: "#FFA184")
+        case .openai: Color(hex: "#C5AFFB")
+        case .perplexity: Color(hex: "#7AE3D2")
+        }
+    }
+
+    var surface: Color {
+        switch self {
+        case .anthropic: Color(hex: "#30221F")
+        case .openai: Color(hex: "#292238")
+        case .perplexity: Color(hex: "#162F2E")
+        }
+    }
+
+    var border: Color {
+        switch self {
+        case .anthropic: Color(hex: "#584039")
+        case .openai: Color(hex: "#483B62")
+        case .perplexity: Color(hex: "#28514D")
+        }
+    }
 }
 
 /// A row of public.tracked_models.
@@ -224,6 +259,11 @@ struct Formats {
 
     func percent(_ ratio: Double) -> String {
         "\(Int((ratio * 100).rounded()))%"
+    }
+
+    /// Exact count with grouping, e.g. 5,004,919.
+    func exact(_ n: Int64) -> String {
+        n.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
     }
 
     func tokens(_ n: Int64) -> String {
