@@ -37,6 +37,10 @@ final class Store: ObservableObject {
     @Published var lastLocalScan: Date?
     private let logs = ClaudeCodeLogs()
     private var uploaded: [LocalDayUsage] = []
+    /// The plan Claude Code is signed in with, if it can be read.
+    @Published var claudePlan: Plan?
+    /// Demo mode's services and hand-logged usage, kept on this Mac.
+    private var demo = Demo.State(models: [])
 
     let api = SupabaseAPI()
     private var poller: Task<Void, Never>?
@@ -49,9 +53,8 @@ final class Store: ObservableObject {
     func start() {
         if Demo.isOn {
             email = "demo"
-            rings = Demo.rings
-            models = Demo.models
-            lastLoaded = Date()
+            demo = Demo.load()
+            applyDemo()
             phase = .ready
             startPolling()
             return
@@ -131,8 +134,7 @@ final class Store: ObservableObject {
         localUsage = days
         lastLocalScan = Date()
         if Demo.isOn {
-            withAnimation(.snappy) { rings = rings.map(applyLocal) }
-            lastLoaded = Date()
+            applyDemo()
             return
         }
         guard phase == .ready else { return }
@@ -147,26 +149,24 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Demo mode: puts this Mac's real Claude Code totals on the Claude ring.
-    private func applyLocal(_ ring: Ring) -> Ring {
-        guard ring.provider == "anthropic" else { return ring }
-        let cutoff = ring.period_start
-        let inPeriod = localUsage.filter { $0.day >= cutoff }
-        guard !inPeriod.isEmpty else { return ring }
-        var r = ring
-        r.input_tokens = inPeriod.reduce(0) { $0 + $1.input + $1.cache_write }
-        r.output_tokens = inPeriod.reduce(0) { $0 + $1.output }
-        r.cache_read_tokens = inPeriod.reduce(0) { $0 + $1.cache_read }
-        r.requests = inPeriod.reduce(0) { $0 + $1.requests }
-        r.total_tokens = r.input_tokens + r.output_tokens
-        r.tokens_left = max(r.token_budget - r.total_tokens, 0)
-        r.token_ratio = Num(Double(r.total_tokens) / Double(r.token_budget))
-        r.last_activity = inPeriod.first?.day
-        r.has_local_data = true
-        r.has_api_data = false
-        r.spent_usd = Num(0)
-        r.left_usd = r.budget_usd
-        return r
+    /// Demo mode: works out every ring again from the saved services.
+    private func applyDemo() {
+        withAnimation(.snappy) {
+            models = demo.models
+            rings = demo.models.map { Demo.ring($0, manual: demo.manual[$0.provider] ?? [:], local: localUsage) }
+        }
+        lastLoaded = Date()
+    }
+
+    private func changeDemo(_ change: (inout Demo.State) -> Void) {
+        change(&demo)
+        Demo.save(demo)
+        applyDemo()
+    }
+
+    func detectPlan() async {
+        let plan = await Task.detached { Plan.detectClaude() }.value
+        if plan != claudePlan { claudePlan = plan }
     }
 
     func reload() async {
@@ -220,61 +220,50 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Logs usage by hand, for services without a usage API (or no key yet).
-    func logUsage(_ provider: String, tokens: Int64, costUSD: Double) async {
+    /// Adds hand-logged tokens to today; a negative number takes back what was
+    /// logged today. Returns what went wrong, if anything.
+    func logUsage(_ provider: String, tokens: Int64) async -> String? {
         if Demo.isOn {
-            rings = rings.map { r in
-                guard r.provider == provider else { return r }
-                var r = r
-                r.input_tokens = max(r.input_tokens + tokens, 0)
-                r.total_tokens = r.input_tokens + r.output_tokens
-                r.tokens_left = max(r.token_budget - r.total_tokens, 0)
-                r.token_ratio = Num(Double(r.total_tokens) / Double(r.token_budget))
-                r.spent_usd = Num(max(r.spent_usd.value + costUSD, 0))
-                r.left_usd = Num(max(r.budget_usd.value - r.spent_usd.value, 0))
-                r.has_manual_data = true
-                return r
+            changeDemo { d in
+                let today = ClaudeCodeLogs.dayString(Date())
+                var days = d.manual[provider] ?? [:]
+                let sum = max((days[today] ?? 0) + tokens, 0)
+                guard sum > 0 || days[today] != nil else { return }
+                days[today] = sum
+                d.manual[provider] = days
             }
-            return
+            return nil
         }
-        do {
-            try await api.logManualUsage(provider: provider, tokens: tokens, costUSD: costUSD)
-            await reload()
-        } catch { self.error = error.localizedDescription }
+        return await write { try await self.api.logManualUsage(provider: provider, tokens: tokens, costUSD: 0) }
     }
 
-    func save(_ model: TrackedModel) async {
+    func save(_ model: TrackedModel) async -> String? {
         if Demo.isOn {
-            models = models.map { $0.id == model.id ? model : $0 }
-            rings = rings.map { r in
-                guard r.id == model.id else { return r }
-                var r = r
-                r.display_name = model.display_name
-                r.token_budget = model.token_budget
-                r.budget_period = model.budget_period
-                r.tokens_left = max(model.token_budget - r.total_tokens, 0)
-                r.token_ratio = Num(Double(r.total_tokens) / Double(max(model.token_budget, 1)))
-                return r
-            }
-            return
+            changeDemo { d in d.models = d.models.map { $0.id == model.id ? model : $0 } }
+            return nil
         }
-        do {
-            try await api.saveModel(model)
-            await reload()
-        } catch { self.error = error.localizedDescription }
+        return await write { try await self.api.saveModel(model) }
     }
 
-    func add(_ model: NewTrackedModel) async {
-        do {
-            try await api.addModel(model)
-            await reload()
-        } catch { self.error = error.localizedDescription }
+    func add(_ model: NewTrackedModel) async -> String? {
+        if Demo.isOn {
+            changeDemo { $0.models.append(Demo.model(model)) }
+            return nil
+        }
+        return await write { try await self.api.addModel(model) }
     }
 
-    func delete(_ id: UUID) async {
+    /// Runs one change against the database, then loads the result.
+    private func write(_ change: () async throws -> Void) async -> String? {
         do {
-            try await api.deleteModel(id)
-            await reload()
-        } catch { self.error = error.localizedDescription }
+            try await change()
+        } catch APIError.signedOut {
+            phase = .signedOut
+            return APIError.signedOut.errorDescription
+        } catch {
+            return error.localizedDescription
+        }
+        await reload()
+        return nil
     }
 }

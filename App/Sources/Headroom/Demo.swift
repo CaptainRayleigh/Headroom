@@ -1,37 +1,91 @@
 import Foundation
 
-/// Sample data for `--demo`: lets you try the strip and menus without a
-/// Supabase account or provider keys. Nothing is read from or written to
-/// the database in this mode.
+/// `--demo`: runs without an account. Claude shows this Mac's real Claude
+/// Code usage; the others show sample numbers until usage is logged by hand.
+/// Services, budgets and logged usage are kept on this Mac.
 enum Demo {
     static var isOn: Bool { CommandLine.arguments.contains("--demo") }
 
-    static let rings: [Ring] = [
-        ring("ChatGPT", "openai", "#10A37F", 0, tokens: 1_240_000, budget: 2_000_000, spent: 6.4, api: true),
-        ring("Claude", "anthropic", "#D97757", 1, tokens: 1_460_000, budget: 10_000_000, spent: 11.8, api: true),
-        ring("Perplexity", "perplexity", "#20B8CD", 2, tokens: 420_000, budget: 1_000_000, spent: 2.1, api: false),
-    ]
+    struct State: Codable, Equatable {
+        var models: [TrackedModel]
+        /// Hand-logged tokens: provider → local day → tokens.
+        var manual: [String: [String: Int64]] = [:]
+    }
 
-    static var models: [TrackedModel] {
-        rings.map { r in
-            TrackedModel(id: r.id, display_name: r.display_name, provider: r.provider, model_prefix: "",
-                         budget_usd: r.budget_usd, budget_period: r.budget_period,
-                         input_usd_per_mtok: Num(0), output_usd_per_mtok: Num(0),
-                         color: r.color, sort_order: r.sort_order, pinned: false,
-                         token_budget: r.token_budget)
+    private static let key = "demo.state"
+
+    static func load() -> State {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let s = try? JSONDecoder().decode(State.self, from: data) { return s }
+        return State(models: Service.allCases.map { s in
+            // The $20 plan of each service.
+            let plan = Plan.all(for: s)[0]
+            return model(NewTrackedModel(
+                display_name: s.name, provider: s.rawValue, model_prefix: "", budget_usd: 20,
+                budget_period: "month", input_usd_per_mtok: 0, output_usd_per_mtok: 0,
+                color: s.brandColor, sort_order: s.tabOrder, token_budget: plan.budget("month")))
+        })
+    }
+
+    static func save(_ state: State) {
+        if let data = try? JSONEncoder().encode(state) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    static func model(_ n: NewTrackedModel) -> TrackedModel {
+        TrackedModel(id: UUID(), display_name: n.display_name, provider: n.provider, model_prefix: n.model_prefix,
+                     budget_usd: Num(n.budget_usd), budget_period: n.budget_period,
+                     input_usd_per_mtok: Num(n.input_usd_per_mtok), output_usd_per_mtok: Num(n.output_usd_per_mtok),
+                     color: n.color, sort_order: n.sort_order, pinned: false, token_budget: n.token_budget)
+    }
+
+    /// The current period's first day, on this Mac's clock. Weeks start on
+    /// Monday, as in the database.
+    static func periodStart(_ period: String, now: Date = Date()) -> Date {
+        var cal = Calendar(identifier: .iso8601)
+        cal.timeZone = .current
+        switch period {
+        case "day": return cal.startOfDay(for: now)
+        case "week": return cal.dateInterval(of: .weekOfYear, for: now)?.start ?? now
+        default: return cal.dateInterval(of: .month, for: now)?.start ?? now
         }
     }
 
-    private static func ring(_ name: String, _ provider: String, _ color: String, _ order: Int,
-                             tokens: Int64, budget: Int64, spent: Double, api: Bool) -> Ring {
-        let usd = 20.0
-        return Ring(id: UUID(), display_name: name, provider: provider, color: color, pinned: false,
-                    sort_order: order, budget_period: "month", period_start: "2026-12-01",
-                    budget_usd: Num(usd), spent_usd: Num(spent), left_usd: Num(max(usd - spent, 0)),
-                    used_ratio: Num(spent / usd), input_tokens: tokens * 4 / 5, output_tokens: tokens / 5,
-                    total_tokens: tokens, requests: api ? tokens / 2_000 : 0, cost_is_estimate: false,
-                    token_budget: budget, tokens_left: max(budget - tokens, 0),
-                    token_ratio: Num(Double(tokens) / Double(budget)), last_activity: "2026-12-19",
-                    has_api_data: api, has_manual_data: !api, has_local_data: false, cache_read_tokens: 0)
+    /// What ring_summary() does in the database, for one service.
+    static func ring(_ m: TrackedModel, manual: [String: Int64], local: [LocalDayUsage]) -> Ring {
+        let start = periodStart(m.budget_period)
+        let cutoff = ClaudeCodeLogs.dayString(start)
+        let logs = m.provider == "anthropic" ? local.filter { $0.day >= cutoff } : []
+        let byHand = manual.filter { $0.key >= cutoff }
+
+        var input = logs.reduce(0) { $0 + $1.input + $1.cache_write } + byHand.values.reduce(0, +)
+        var output = logs.reduce(0) { $0 + $1.output }
+        // Sample numbers, only where nothing real exists.
+        let sample = manual.isEmpty ? sampleTokens(m.provider, since: start) : 0
+        input += sample * 4 / 5
+        output += sample - sample * 4 / 5
+
+        let total = input + output
+        return Ring(id: m.id, display_name: m.display_name, provider: m.provider, color: m.color, pinned: m.pinned,
+                    sort_order: m.sort_order, budget_period: m.budget_period, period_start: cutoff,
+                    budget_usd: m.budget_usd, spent_usd: Num(0), left_usd: m.budget_usd, used_ratio: Num(0),
+                    input_tokens: input, output_tokens: output, total_tokens: total,
+                    requests: logs.reduce(0) { $0 + $1.requests }, cost_is_estimate: false,
+                    token_budget: m.token_budget, tokens_left: max(m.token_budget - total, 0),
+                    token_ratio: Num(Double(total) / Double(max(m.token_budget, 1))),
+                    last_activity: (logs.map(\.day) + byHand.keys).max(),
+                    has_api_data: false, has_manual_data: byHand.values.contains { $0 > 0 },
+                    has_local_data: !logs.isEmpty, cache_read_tokens: logs.reduce(0) { $0 + $1.cache_read },
+                    is_sample: sample > 0)
+    }
+
+    /// Sample usage grows through the month at a steady daily rate.
+    private static func sampleTokens(_ provider: String, since start: Date) -> Int64 {
+        let perDay: Int64 = switch provider {
+        case "openai": 56_000
+        case "perplexity": 19_000
+        default: 0
+        }
+        let days = Calendar.current.dateComponents([.day], from: start, to: Date()).day ?? 0
+        return perDay * Int64(days + 1)
     }
 }

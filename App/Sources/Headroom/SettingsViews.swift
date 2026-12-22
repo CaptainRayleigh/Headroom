@@ -224,10 +224,68 @@ struct BudgetBar: View {
     }
 }
 
+// MARK: Number fields
+
+/// A number field that updates its value on every keystroke, so Save reacts
+/// while typing. It groups digits again once you leave the field.
+struct NumberField: View {
+    let placeholder: String
+    @Binding var value: Double
+    var decimals = false
+    var negative = false
+    var onSubmit: () -> Void = {}
+    @Local private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .monospacedDigit()
+            .focused($focused)
+            .onSubmit(onSubmit)
+            .onAppear { text = format(value) }
+            .onChange(of: text) { _, t in
+                guard focused else { return }
+                let v = Self.parse(t, decimals: decimals, negative: negative)
+                if v != value { value = v }
+            }
+            .onChange(of: value) { _, v in
+                // Set from outside (a plan was picked, or the field was cleared).
+                if Self.parse(text, decimals: decimals, negative: negative) != v { text = format(v) }
+            }
+            .onChange(of: focused) { _, f in
+                if !f { text = format(value) }
+            }
+    }
+
+    private func format(_ v: Double) -> String {
+        v == 0 ? "" : v.formatted(.number.precision(.fractionLength(0...(decimals ? 4 : 0))).locale(Locale(identifier: "en_US")))
+    }
+
+    /// Reads "10,000,000", "10 000 000", "10M" or "250k".
+    static func parse(_ raw: String, decimals: Bool, negative: Bool) -> Double {
+        var s = raw.lowercased().filter { !$0.isWhitespace && $0 != "," && $0 != "_" }
+        var scale = 1.0
+        if !decimals, let last = s.last, let k = ["k": 1e3, "m": 1e6, "b": 1e9][last] {
+            scale = k
+            s.removeLast()
+        }
+        guard s.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == "." || $0 == "-") }), let v = Double(s) else { return 0 }
+        let n = min(max(v * scale, negative ? -1e12 : 0), 1e12)
+        return decimals ? n : n.rounded()
+    }
+}
+
+extension Binding where Value == Int64 {
+    @MainActor var asDouble: Binding<Double> {
+        Binding<Double>(get: { Double(wrappedValue) }, set: { wrappedValue = Int64($0) })
+    }
+}
+
 // MARK: Services
 
 struct ServicesPane: View {
     @EnvironmentObject var store: Store
+    @Local private var problem: String?
 
     private var models: [TrackedModel] {
         store.models.sorted { Service(provider: $0.provider).tabOrder < Service(provider: $1.provider).tabOrder }
@@ -235,7 +293,7 @@ struct ServicesPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Set a token budget for each service. The widget fills up against it and starts over at the end of each period.")
+            Text("Pick your plan to set a token budget, or type your own. The widget fills up against it and starts over at the end of each period.")
                 .font(.system(size: 12))
                 .foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -247,24 +305,34 @@ struct ServicesPane: View {
             if !missing.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(missing) { s in
-                        Button("Add \(s.name)") {
-                            Task {
-                                await store.add(NewTrackedModel(
-                                    display_name: s.name, provider: s.rawValue, model_prefix: "",
-                                    budget_usd: 20, budget_period: "month", input_usd_per_mtok: 0,
-                                    output_usd_per_mtok: 0, color: s.brandColor,
-                                    sort_order: s.tabOrder, token_budget: 1_000_000))
-                            }
-                        }
-                        .buttonStyle(PillButtonStyle(surface: s.surface, border: s.border, foreground: s.accent))
+                        Button("Add \(s.name)") { add(s) }
+                            .buttonStyle(PillButtonStyle(surface: s.surface, border: s.border, foreground: s.accent))
                     }
                 }
             }
+            if let p = problem ?? store.error {
+                Text(p)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { await store.detectPlan() }
+    }
+
+    private func add(_ s: Service) {
+        let plan = (s == .anthropic ? store.claudePlan : nil) ?? Plan.all(for: s)[0]
+        Task {
+            problem = await store.add(NewTrackedModel(
+                display_name: s.name, provider: s.rawValue, model_prefix: "",
+                budget_usd: 20, budget_period: "month", input_usd_per_mtok: 0,
+                output_usd_per_mtok: 0, color: s.brandColor,
+                sort_order: s.tabOrder, token_budget: plan.budget("month")))
         }
     }
 }
 
-/// One service: its usage, its budget, and manual logging.
+/// One service: its usage, its plan and budget, and manual logging.
 struct ServiceCard: View {
     @EnvironmentObject var store: Store
     @Local private var draft: TrackedModel
@@ -272,6 +340,8 @@ struct ServiceCard: View {
     @Local private var showAdvanced = false
     @Local private var logTokens: Int64 = 0
     @Local private var logged: String?
+    @Local private var problem: String?
+    @Local private var saving = false
     let ring: Ring?
 
     init(model: TrackedModel, ring: Ring?) {
@@ -282,6 +352,8 @@ struct ServiceCard: View {
     private var service: Service { Service(provider: draft.provider) }
     private var saved: TrackedModel? { store.models.first { $0.id == draft.id } }
     private var dirty: Bool { saved.map { $0 != draft } ?? false }
+    private var canSave: Bool { dirty && !saving && draft.token_budget > 0 && draft.display_name.count <= 60 }
+    private var plan: Plan? { Plan.matching(service, budget: draft.token_budget, period: draft.budget_period) }
 
     var body: some View {
         Card {
@@ -301,15 +373,17 @@ struct ServiceCard: View {
                 }
             }
             Rectangle().fill(Palette.line).frame(height: 1)
+            planRow
             budgetRow
+            note
             disclosure("Log usage by hand", isOn: $showLog)
             if showLog { logRow }
             disclosure("Advanced", isOn: $showAdvanced)
             if showAdvanced { advanced }
         }
-        .onChange(of: saved) { _, s in
+        .onChange(of: saved) { old, new in
             // Pick up changes made elsewhere unless there are unsaved edits here.
-            if let s, !dirty { draft = s }
+            if let new, draft == old { draft = new }
         }
     }
 
@@ -324,7 +398,7 @@ struct ServiceCard: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(service.surface))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(service.border, lineWidth: 1))
             VStack(alignment: .leading, spacing: 2) {
-                Text(draft.display_name)
+                Text(saved?.display_name ?? draft.display_name)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Palette.title)
                 Text(sourceText)
@@ -345,7 +419,8 @@ struct ServiceCard: View {
 
     private var sourceText: String {
         guard let r = ring else { return service.company }
-        if r.has_local_data { return "From Claude Code logs on this Mac" }
+        if r.is_sample == true { return "Sample numbers · log your own to replace them" }
+        if r.has_local_data { return "From Claude Code logs on this Mac" + (r.has_manual_data ? " + logged by hand" : "") }
         if r.has_api_data { return "From the \(service.company) usage API" }
         if r.has_manual_data { return "Logged by hand" }
         switch service {
@@ -355,35 +430,118 @@ struct ServiceCard: View {
         }
     }
 
-    private var budgetRow: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                Eyebrow(text: "Token budget")
-                FieldBox {
-                    TextField("Tokens", value: $draft.token_budget, format: .number.locale(Locale(identifier: "en_US")))
-                        .monospacedDigit()
+    // MARK: Plan and budget
+
+    private var planRow: some View {
+        HStack(alignment: .bottom, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                Eyebrow(text: "Plan")
+                Menu {
+                    ForEach(Plan.all(for: service)) { p in
+                        Button("\(p.name) · \(store.formats.tokens(p.budget(draft.budget_period))) tokens a \(draft.budget_period)") { choose(p) }
+                    }
+                } label: {
+                    FieldBox {
+                        HStack {
+                            Text(plan?.name ?? "Custom")
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Palette.muted)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("\(service.name) plan, \(plan?.name ?? "Custom")")
             }
-            VStack(alignment: .leading, spacing: 6) {
+            .frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 8) {
                 Eyebrow(text: "Resets every")
-                Picker("", selection: $draft.budget_period) {
-                    Text("Day").tag("day")
-                    Text("Week").tag("week")
-                    Text("Month").tag("month")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 190, height: 32)
+                periodPicker
             }
-            Spacer(minLength: 0)
-            Button(dirty ? "Save" : "Saved") { save() }
-                .buttonStyle(PillButtonStyle(surface: dirty ? service.surface : Palette.neutralSurface,
-                                             border: dirty ? service.border : Palette.neutralBorder,
-                                             foreground: dirty ? service.accent : Palette.muted))
-                .disabled(!dirty || draft.token_budget <= 0)
-                .keyboardShortcut(dirty ? .defaultAction : nil)
+            .frame(maxWidth: .infinity)
         }
     }
+
+    private var periodPicker: some View {
+        HStack(spacing: 0) {
+            ForEach([("day", "Day"), ("week", "Week"), ("month", "Month")], id: \.0) { value, title in
+                let active = draft.budget_period == value
+                Button { setPeriod(value) } label: {
+                    Text(title)
+                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Palette.title : Palette.label)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.neutralBorder)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.field))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
+    }
+
+    private var budgetRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(text: "Token budget")
+            HStack(spacing: 8) {
+                FieldBox {
+                    NumberField(placeholder: "Tokens, e.g. 10M", value: $draft.token_budget.asDouble, onSubmit: save)
+                }
+                Button(saving ? "Saving…" : dirty ? "Save" : "Saved") { save() }
+                    .buttonStyle(PillButtonStyle(surface: canSave ? service.surface : Palette.neutralSurface,
+                                                 border: canSave ? service.border : Palette.neutralBorder,
+                                                 foreground: canSave ? service.accent : Palette.muted))
+                    .disabled(!canSave)
+            }
+        }
+    }
+
+    @ViewBuilder private var note: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let problem {
+                Text("Couldn't save: \(problem)").foregroundStyle(Palette.danger)
+            } else if draft.token_budget <= 0 {
+                Text("Enter a budget above zero.").foregroundStyle(Palette.danger)
+            } else {
+                Text(plan == nil ? "Your own budget. Pick a plan to use an estimate instead." : Plan.basis(service))
+            }
+            if service == .anthropic, let mine = store.claudePlan, mine != plan {
+                HStack(spacing: 8) {
+                    Text("Claude Code on this Mac is signed in with \(mine.name).")
+                    Button("Use \(mine.name)") { choose(mine) }
+                        .buttonStyle(.plain)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(service.accent)
+                }
+            }
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(Palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func choose(_ p: Plan) { draft.token_budget = p.budget(draft.budget_period) }
+
+    /// A plan's budget follows the period; a custom one stays as typed.
+    private func setPeriod(_ period: String) {
+        let p = plan
+        draft.budget_period = period
+        if let p { choose(p) }
+    }
+
+    // MARK: Fold-outs
 
     private func disclosure(_ title: String, isOn: Binding<Bool>) -> some View {
         Button {
@@ -404,52 +562,62 @@ struct ServiceCard: View {
 
     private var logRow: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 FieldBox {
-                    TextField("Tokens to add today", value: $logTokens, format: .number.locale(Locale(identifier: "en_US")))
-                        .monospacedDigit()
+                    NumberField(placeholder: "Tokens to add today", value: $logTokens.asDouble, negative: true, onSubmit: log)
                 }
-                Button("Add") {
-                    let t = logTokens
-                    Task {
-                        await store.logUsage(draft.provider, tokens: t, costUSD: 0)
-                        logged = "Added \(store.formats.exact(t)) tokens to today."
-                        logTokens = 0
-                    }
-                }
-                .buttonStyle(PillButtonStyle())
-                .disabled(logTokens == 0)
+                Button("Add") { log() }
+                    .buttonStyle(PillButtonStyle(foreground: logTokens == 0 ? Palette.muted : Color(hex: "#F7F5F3")))
+                    .disabled(logTokens == 0)
             }
             Text(logged ?? (service == .perplexity
-                 ? "Perplexity has no usage API. Copy the numbers from your Perplexity API dashboard. A negative number corrects a mistake."
-                 : "For usage Headroom can't see. A negative number corrects a mistake."))
+                 ? "Perplexity has no usage API. Copy the numbers from your Perplexity API dashboard. A negative number takes back tokens logged today."
+                 : "For usage Headroom can't see. A negative number takes back tokens logged today."))
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    private func log() {
+        let t = logTokens
+        guard t != 0 else { return }
+        logTokens = 0
+        Task {
+            if let p = await store.logUsage(draft.provider, tokens: t) {
+                logged = "Couldn't log that: \(p)"
+                logTokens = t
+            } else {
+                logged = t > 0 ? "Added \(store.formats.exact(t)) tokens to today."
+                               : "Took back up to \(store.formats.exact(-t)) tokens logged today."
+            }
+        }
+    }
+
     private var advanced: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
                     Eyebrow(text: "Name")
-                    FieldBox { TextField("Name", text: $draft.display_name) }
+                    FieldBox { TextField(service.name, text: $draft.display_name).onSubmit(save) }
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    Eyebrow(text: "Only models starting with")
-                    FieldBox { TextField("All models", text: $draft.model_prefix) }
+                // Filters and rates only apply to usage pulled from a provider API.
+                if service.hasUsageAPI, !Demo.isOn {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Eyebrow(text: "Only models starting with")
+                        FieldBox { TextField("All models", text: $draft.model_prefix).onSubmit(save) }
+                    }
                 }
             }
-            if service == .openai {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
+            if service == .openai, !Demo.isOn {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: "Input $ / M tokens")
-                        FieldBox { TextField("0", value: $draft.input_usd_per_mtok.value, format: .number.locale(Locale(identifier: "en_US"))) }
+                        FieldBox { NumberField(placeholder: "0", value: $draft.input_usd_per_mtok.value, decimals: true, onSubmit: save) }
                     }
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(text: "Output $ / M tokens")
-                        FieldBox { TextField("0", value: $draft.output_usd_per_mtok.value, format: .number.locale(Locale(identifier: "en_US"))) }
+                        FieldBox { NumberField(placeholder: "0", value: $draft.output_usd_per_mtok.value, decimals: true, onSubmit: save) }
                     }
                 }
             }
@@ -457,10 +625,16 @@ struct ServiceCard: View {
     }
 
     private func save() {
+        guard canSave else { return }
         draft.model_prefix = draft.model_prefix.trimmingCharacters(in: .whitespaces)
-        if draft.display_name.trimmingCharacters(in: .whitespaces).isEmpty { draft.display_name = service.name }
+        draft.display_name = draft.display_name.trimmingCharacters(in: .whitespaces)
+        if draft.display_name.isEmpty { draft.display_name = service.name }
         let m = draft
-        Task { await store.save(m) }
+        saving = true
+        Task {
+            problem = await store.save(m)
+            saving = false
+        }
     }
 }
 

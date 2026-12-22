@@ -49,12 +49,16 @@ Supabase every 30 minutes.
 3. **Sign in.** Choose *Create account* the first time. The first account to sign
    in becomes the owner, and nobody else can read anything. After that, turn
    off new sign-ups in Supabase → Authentication → Sign In / Providers.
-4. **Budgets.** Settings → Services: token budget and period, a spending
-   budget, and an optional model ID prefix. OpenAI services also need
+4. **Budgets.** Settings → Services: pick your plan or type a token budget,
+   and choose how often it resets. Plan budgets are estimates (see
+   `Plans.swift`): no provider publishes token limits. Advanced has an
+   optional model ID prefix. OpenAI services also need
    input/output rates, because OpenAI's usage API reports tokens but not cost.
    Edit a service to log usage by hand.
 
 To try it without an account: `build/Headroom.app/Contents/MacOS/Headroom --demo`.
+Claude shows your real Claude Code usage, the others show sample numbers until
+you log your own, and everything you set is kept on the Mac.
 
 ## Notes
 

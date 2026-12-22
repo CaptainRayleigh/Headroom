@@ -133,7 +133,7 @@ actor SupabaseAPI {
 
     func models() async throws -> [TrackedModel] {
         let data = try await send("rest/v1/tracked_models", query: [
-            URLQueryItem(name: "select", value: "id,display_name,provider,model_prefix,budget_usd,budget_period,input_usd_per_mtok,output_usd_per_mtok,color,sort_order,pinned"),
+            URLQueryItem(name: "select", value: "id,display_name,provider,model_prefix,budget_usd,budget_period,input_usd_per_mtok,output_usd_per_mtok,color,sort_order,pinned,token_budget"),
             URLQueryItem(name: "order", value: "sort_order.asc,created_at.asc"),
         ])
         return try decoder.decode([TrackedModel].self, from: data)

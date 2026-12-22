@@ -44,6 +44,8 @@ struct Ring: Codable, Identifiable, Hashable {
     var has_manual_data: Bool
     var has_local_data: Bool
     var cache_read_tokens: Int64
+    /// Set only in demo mode; the database never sends it.
+    var is_sample: Bool? = nil
 
     /// Share of the token budget used. Rings fill by tokens.
     var ratio: Double { max(0, token_ratio.value) }

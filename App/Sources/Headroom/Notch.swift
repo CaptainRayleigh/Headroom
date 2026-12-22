@@ -507,7 +507,8 @@ struct TokenMonitor: View {
     /// Where the numbers come from and when the budget starts over.
     private func footnote(_ r: Ring) -> String {
         var parts: [String] = []
-        if r.has_local_data { parts.append("Claude Code") }
+        if r.is_sample == true { parts.append("Sample") }
+        else if r.has_local_data { parts.append("Claude Code") }
         else if r.has_api_data { parts.append("\(r.service.company) API") }
         else if r.has_manual_data { parts.append("Logged by hand") }
         else { parts.append("No usage yet") }
