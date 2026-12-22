@@ -47,7 +47,7 @@ enum Palette {
 }
 
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case services, sources, general, account
+    case general, services, sources, account
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -69,12 +69,12 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     @EnvironmentObject var store: Store
-    @Local var section: SettingsSection = .services
+    @Local var section: SettingsSection = .general
     @Namespace private var tabs
 
     static let size = NSSize(width: 600, height: 580)
 
-    init(section: SettingsSection = .services) {
+    init(section: SettingsSection = .general) {
         _section = Local(wrappedValue: section)
     }
 

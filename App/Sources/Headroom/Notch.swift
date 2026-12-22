@@ -177,6 +177,8 @@ enum Grid {
     static let control: CGFloat = 24
     static let tabHeight: CGFloat = 40
     static let barHeight: CGFloat = 8
+    /// The thin usage bar under each tab.
+    static let tabBarHeight: CGFloat = 4
     /// Cap height of the big number; the badge beside it is exactly this tall.
     static let figureHeight: CGFloat = NSFont.systemFont(ofSize: 30, weight: .semibold).capHeight.rounded()
 
@@ -408,27 +410,31 @@ struct TokenMonitor: View {
         return Button {
             select(s)
         } label: {
-            HStack(spacing: Grid.item) {
-                Image(nsImage: BrandMarks.image(s))
-                    .renderingMode(.template)
-                    .resizable()
-                    .frame(width: 16, height: 16)
-                    .foregroundStyle(active ? s.accent : Color(hex: "#B4BBC5"))
-                Text(ring.display_name)
-                    .font(.system(size: 12, weight: active ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(Color(hex: active ? "#F7F5F3" : "#B4BBC5"))
-            .frame(width: tabWidth, height: Grid.tabHeight)
-            .background {
-                if active {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(s.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(s.border, lineWidth: 1))
-                        .matchedGeometryEffect(id: "selection", in: tabs)
+            VStack(spacing: Grid.item) {
+                HStack(spacing: Grid.item) {
+                    Image(nsImage: BrandMarks.image(s))
+                        .renderingMode(.template)
+                        .resizable()
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(active ? s.accent : Color(hex: "#B4BBC5"))
+                    Text(ring.display_name)
+                        .font(.system(size: 12, weight: active ? .semibold : .medium))
+                        .lineLimit(1)
                 }
+                .foregroundStyle(Color(hex: active ? "#F7F5F3" : "#B4BBC5"))
+                .frame(width: tabWidth, height: Grid.tabHeight)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(s.surface)
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(s.border, lineWidth: 1))
+                            .matchedGeometryEffect(id: "selection", in: tabs)
+                    }
+                }
+                usageBar(ring, height: Grid.tabBarHeight)
             }
+            .frame(width: tabWidth)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -477,18 +483,25 @@ struct TokenMonitor: View {
         }
     }
 
-    private func progress(_ r: Ring) -> some View {
-        VStack(alignment: .leading, spacing: Grid.item) {
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color(hex: "#22262D"))
+    /// How much of a service's budget is used; red once it's gone.
+    private func usageBar(_ r: Ring, height: CGFloat) -> some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(hex: "#22262D"))
+                if r.total_tokens > 0 {
                     Capsule()
                         .fill(r.ratio >= 1 ? Color(hex: "#FF6B6B") : r.service.accent)
-                        .frame(width: max(Grid.barHeight, g.size.width * min(r.ratio, 1)))
+                        .frame(width: max(height, g.size.width * min(r.ratio, 1)))
                 }
             }
-            .frame(height: Grid.barHeight)
-            .animation(.smooth(duration: 0.5), value: r.ratio)
+        }
+        .frame(height: height)
+        .animation(.smooth(duration: 0.5), value: r.ratio)
+    }
+
+    private func progress(_ r: Ring) -> some View {
+        VStack(alignment: .leading, spacing: Grid.item) {
+            usageBar(r, height: Grid.barHeight)
             HStack(alignment: .lastTextBaseline) {
                 Text(footnote(r))
                     .font(.system(size: 11))
